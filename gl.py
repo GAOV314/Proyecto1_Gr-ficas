@@ -224,6 +224,59 @@ class Renderer:
             b*(1-strength) + n*strength,
         ]
 
+    # --------------------------------------------------
+    # NUEVO: Shader Phong para la aureola
+    # --------------------------------------------------
+    def shader_phong(self, base_color, normal, view_dir, light_dir, shininess=32.0):
+        """
+        Shader Phong con componentes ambient, diffuse y specular
+        base_color: color base del material (r,g,b)
+        normal: normal del fragmento (normalizada)
+        view_dir: dirección hacia la cámara (normalizada)  
+        light_dir: dirección hacia la luz (normalizada)
+        shininess: exponente especular
+        """
+        # Normalizar vectores
+        N = vec_norm(normal)
+        L = vec_norm(light_dir)
+        V = vec_norm(view_dir)
+        
+        # Reflejar luz respecto a la normal
+        # R = 2 * (N·L) * N - L
+        dot_NL = vec_dot(N, L)
+        R = (
+            2 * dot_NL * N[0] - L[0],
+            2 * dot_NL * N[1] - L[1], 
+            2 * dot_NL * N[2] - L[2]
+        )
+        R = vec_norm(R)
+        
+        # Componentes del modelo Phong
+        ambient_strength = 0.3
+        diffuse_strength = 0.7
+        specular_strength = 1.0
+        
+        # Ambient
+        ambient = [base_color[i] * ambient_strength for i in range(3)]
+        
+        # Diffuse (Lambert)
+        diff_factor = max(0.0, dot_NL)
+        diffuse = [base_color[i] * diffuse_strength * diff_factor for i in range(3)]
+        
+        # Specular (Phong)
+        spec_factor = max(0.0, vec_dot(V, R))
+        spec_factor = pow(spec_factor, shininess)
+        specular = [specular_strength * spec_factor for _ in range(3)]
+        
+        # Combinar componentes
+        final_color = [
+            clamp01(ambient[0] + diffuse[0] + specular[0]),
+            clamp01(ambient[1] + diffuse[1] + specular[1]),
+            clamp01(ambient[2] + diffuse[2] + specular[2])
+        ]
+        
+        return final_color
+
     def apply_lighting(self, color, normal):
         ndl = max(0.0, vec_dot(vec_norm(normal), self.light_dir))
         ambient=0.35
@@ -231,25 +284,62 @@ class Renderer:
         return [clamp01(c*(ambient+diff)) for c in color]
 
     def shader_composite(self, base, u,v, x,y, z, bary, frame, normal):
+        """
+        Shader combinado mejorado que integra XRay, Hologram y Water
+        """
         t = frame/60.0
-        holo = self.shader_hologram(base, x,y,t)
-        water = self.shader_water(base,u,v,t)
-        xray  = self.shader_xray(base,bary,z)
-        noise = self.shader_noise(base,x,y,frame)
-
-        def lerp(a,b,w): return [a[i]*(1-w)+b[i]*w for i in range(3)]
-        c_hw = lerp(holo, water, 0.5)
-        c_hwx = lerp(c_hw, xray, 0.6)
-        flicker = 0.85 + 0.15*math.sin(t*6.0)
-        c_f = [clamp01(c*flicker) for c in c_hwx]
-        noise_strength = 0.25
-        noise_tint = (0.6,0.9,1.0)
-        c_final = [
-            c_f[0]*(1-noise_strength) + noise[0]*noise_strength*noise_tint[0],
-            c_f[1]*(1-noise_strength) + noise[1]*noise_strength*noise_tint[1],
-            c_f[2]*(1-noise_strength) + noise[2]*noise_strength*noise_tint[2],
+        
+        # Aplicar los tres shaders individualmente
+        xray_result = self.shader_xray(base, bary, z)
+        hologram_result = self.shader_hologram(base, x, y, t)
+        water_result = self.shader_water(base, u, v, t)
+        
+        # Sistema de mezclado dinámico basado en tiempo y posición
+        def lerp(a, b, w): 
+            return [a[i]*(1-w) + b[i]*w for i in range(3)]
+        
+        # Factores de mezclado que cambian con el tiempo
+        time_cycle = math.sin(t * 0.5) * 0.5 + 0.5  # [0, 1]
+        spatial_factor = (math.sin(x * 0.01) * math.cos(y * 0.01) + 1.0) * 0.5  # [0, 1]
+        
+        # Mezclado progresivo de los tres efectos
+        # Fase 1: XRay + Hologram
+        phase1_weight = (math.sin(t * 1.2) + 1.0) * 0.5
+        xray_holo = lerp(xray_result, hologram_result, phase1_weight)
+        
+        # Fase 2: Resultado anterior + Water
+        phase2_weight = (math.cos(t * 0.8 + spatial_factor * 3.0) + 1.0) * 0.5
+        triple_blend = lerp(xray_holo, water_result, phase2_weight)
+        
+        # Efectos adicionales combinados
+        # Pulsación general
+        pulse = 0.7 + 0.3 * math.sin(t * 3.0)
+        
+        # Ondas de energía que recorren el modelo
+        energy_wave = math.sin(x * 0.02 + y * 0.02 + t * 4.0) * 0.15 + 0.85
+        
+        # Flickering místico
+        mystical_flicker = 0.9 + 0.1 * math.sin(t * 15.0 + spatial_factor * 10.0)
+        
+        # Aplicar efectos combinados
+        enhanced_result = [
+            clamp01(triple_blend[0] * pulse * energy_wave * mystical_flicker),
+            clamp01(triple_blend[1] * pulse * energy_wave * mystical_flicker),
+            clamp01(triple_blend[2] * pulse * energy_wave * mystical_flicker)
         ]
-        return self.apply_lighting(c_final, normal)
+        
+        # Tinte dorado místico para el personaje central
+        golden_tint = (1.0, 0.9, 0.3)
+        golden_strength = 0.2 + 0.1 * math.sin(t * 2.0)
+        
+        final_result = [
+            clamp01(enhanced_result[0] * (1 - golden_strength) + golden_tint[0] * golden_strength),
+            clamp01(enhanced_result[1] * (1 - golden_strength) + golden_tint[1] * golden_strength),
+            clamp01(enhanced_result[2] * (1 - golden_strength) + golden_tint[2] * golden_strength)
+        ]
+        
+        # Aplicar iluminación final
+        return self.apply_lighting(final_result, normal)
 
     # --------------------------------------------------
     def _draw_triangle(self, model, tri, tri_index):
@@ -357,27 +447,30 @@ class Renderer:
                 else:
                     final_normal = N_base
 
-                # Shader
-                if model.composite:
+                # NUEVO SISTEMA DE SHADERS
+                # Verificar si el modelo tiene combined_shader habilitado
+                if hasattr(model, 'combined_shader') and model.combined_shader:
+                    # Model1: Shader combinado de todos los efectos
                     color = self.shader_composite(base_color,u,v, px,py,z_ndc,(a,b,c),frame, final_normal)
                 else:
-                    # Por modelo -> si quieres override
-                    sid = model.shader_id
+                    # Otros modelos: shader individual según su ID
+                    sid = getattr(model, 'shader_id', -1)
                     t = frame/60.0
-                    if sid == 0:
+                    if sid == 0:  # Hologram
                         col = self.shader_hologram(base_color, px,py,t)
                         color = self.apply_lighting(col, final_normal)
-                    elif sid == 1:
+                    elif sid == 1:  # XRay
                         col = self.shader_xray(base_color,(a,b,c),z_ndc)
                         color = self.apply_lighting(col, final_normal)
-                    elif sid == 2:
+                    elif sid == 2:  # Water
                         col = self.shader_water(base_color,u,v,t)
                         color = self.apply_lighting(col, final_normal)
-                    elif sid == 3:
+                    elif sid == 3:  # Noise
                         col = self.shader_noise(base_color,px,py,frame)
                         color = self.apply_lighting(col, final_normal)
                     else:
-                        color = base_color
+                        # Sin shader especial, solo color base con iluminación
+                        color = self.apply_lighting(base_color, final_normal)
 
                 # Write
                 self.framebuffer[py][px] = color
